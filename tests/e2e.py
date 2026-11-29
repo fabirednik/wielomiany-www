@@ -4,7 +4,7 @@ Comprehensive Headless Chrome (Playwright) & Static Integrity E2E Suite for wiel
 Runs against the local HTTP server (default: http://127.0.0.1:3005) and verifies:
   1. Static architecture hygiene (lowercase names, JS syntax/imports, CSS @imports, local vendor files, i18n keys, zero CDNs)
   2. Network & stylesheet loading (200 OK for all app, CSS, JS, MathJax & woff2/woff fonts)
-  3. DOM structure, metadata, heading order, unique IDs, video placeholder & reduced author footer
+  3. DOM structure, metadata, heading order, unique IDs, bundled Manim video playback & contributors footer
   4. Real MathJax LaTeX rendering across all slots, zero <mjx-merror>, zero raw delimiters
   5. Interactive Pascal generator (slider n=0..7, keyboard arrows, row/step clicks, dynamic MathJax re-typeset)
   6. Clipboard copy state, clipboard contents, aria-live feedback & reset timer
@@ -31,10 +31,6 @@ PUBLIC_DIR = ROOT_DIR / "public"
 DEFAULT_PORT = int(os.environ.get("E2E_PORT", "3005"))
 BASE_URL = os.environ.get("BASE_URL", f"http://127.0.0.1:{DEFAULT_PORT}").rstrip("/")
 CHROME_PATH = os.environ.get("CHROME_PATH", "/usr/bin/google-chrome")
-
-OPTIONAL_PLACEHOLDER_PATHS = (
-    "/assets/manim_animation.mp4",
-)
 
 ALLOWED_EXTERNAL_URLS = {
     "http://www.w3.org/2000/svg",
@@ -181,6 +177,10 @@ def run_static_checks(errors: list[str]) -> None:
     fonts_dir = PUBLIC_DIR / "vendor" / "mathjax" / "output" / "chtml" / "fonts" / "woff-v2"
     if not fonts_dir.is_dir() or not list(fonts_dir.glob("*.woff")):
         errors.append("Missing MathJax local woff-v2 font files in public/vendor/mathjax/output/chtml/fonts/woff-v2")
+
+    video_path = PUBLIC_DIR / "assets" / "manim_animation.mp4"
+    if not video_path.is_file() or video_path.stat().st_size <= 0:
+        errors.append("Missing or empty required video asset: public/assets/manim_animation.mp4")
 
     scan_targets = [PUBLIC_DIR / "index.html"]
     scan_targets.extend((PUBLIC_DIR / "css").rglob("*.css"))
@@ -389,21 +389,102 @@ def verify_dom_semantics(page, errors: list[str]) -> None:
                 }
             }
 
+            return issues;
+        }"""
+    )
+    errors.extend(report)
+
+
+def verify_video_player(page, errors: list[str], loaded_video_urls: list[str]) -> None:
+    try:
+        page.wait_for_function(
+            "() => { const v = document.querySelector('#video-section video'); return Boolean(v && (v.readyState >= 1 || v.error)); }",
+            timeout=5000,
+        )
+    except Exception:
+        errors.append("Timed out waiting for #video-section <video> metadata to load")
+
+    if not loaded_video_urls:
+        errors.append("Video asset /assets/manim_animation.mp4 was not loaded with HTTP 2xx")
+
+    video_issues = page.evaluate(
+        """async () => {
+            const issues = [];
             const video = document.querySelector('#video-section video');
+            const source = document.querySelector('#video-section video source');
+            const placeholder = document.querySelector('#video-section .video-placeholder');
+            const frame = document.querySelector('#video-section .video-frame');
+
             if (!video) {
-                issues.push('Missing #video-section <video> element');
-            } else {
-                for (const attr of ['controls', 'width', 'height', 'preload']) {
-                    if (!video.hasAttribute(attr)) {
-                        issues.push('Missing attribute "' + attr + '" on <video>');
-                    }
+                return ['Missing #video-section <video> element'];
+            }
+            if (!source || source.getAttribute('src') !== './assets/manim_animation.mp4' || source.getAttribute('type') !== 'video/mp4') {
+                issues.push('Missing or invalid <source src="./assets/manim_animation.mp4" type="video/mp4">');
+            }
+            for (const attr of ['controls', 'width', 'height', 'preload', 'playsinline']) {
+                if (!video.hasAttribute(attr)) {
+                    issues.push('Missing attribute "' + attr + '" on <video>');
                 }
+            }
+            if (video.error) {
+                issues.push('Video media error code: ' + video.error.code);
+            }
+            if (!video.currentSrc || !video.currentSrc.endsWith('/assets/manim_animation.mp4')) {
+                issues.push('Unexpected video currentSrc: ' + video.currentSrc);
+            }
+            if (video.readyState < 1) {
+                issues.push('Video metadata not ready (readyState=' + video.readyState + ')');
+            }
+            if (video.videoWidth <= 0 || video.videoHeight <= 0) {
+                issues.push('Invalid video intrinsic dimensions: ' + video.videoWidth + 'x' + video.videoHeight);
+            } else {
+                const aspect = video.videoWidth / video.videoHeight;
+                if (Math.abs(aspect - (16 / 9)) > 0.02) {
+                    issues.push('Expected 16:9 video aspect ratio, got ' + video.videoWidth + 'x' + video.videoHeight);
+                }
+            }
+            if (!Number.isFinite(video.duration) || video.duration <= 0) {
+                issues.push('Invalid video duration: ' + video.duration);
+            }
+
+            const rect = video.getBoundingClientRect();
+            const frameRect = frame ? frame.getBoundingClientRect() : null;
+            if (rect.width < 200 || rect.height < 100) {
+                issues.push('Rendered <video> bounds too small: ' + Math.round(rect.width) + 'x' + Math.round(rect.height));
+            }
+            if (frameRect && (Math.abs(rect.width - frameRect.width) > 2 || Math.abs(rect.height - frameRect.height) > 2)) {
+                issues.push('Rendered <video> does not fill .video-frame cleanly');
+            }
+
+            if (!placeholder) {
+                issues.push('Missing .video-placeholder fallback element');
+            } else if (!placeholder.hidden || getComputedStyle(placeholder).display !== 'none') {
+                issues.push('Expected .video-placeholder to remain hidden when ./assets/manim_animation.mp4 is loaded');
+            }
+
+            try {
+                video.muted = true;
+                await video.play();
+                await new Promise((resolve) => setTimeout(resolve, 200));
+                if (video.paused || video.currentTime <= 0 || video.error) {
+                    issues.push(
+                        'Video playback failed (paused=' +
+                        video.paused + ', currentTime=' + video.currentTime +
+                        ', error=' + (video.error ? video.error.code : 'none') + ')'
+                    );
+                }
+            } catch (err) {
+                issues.push('Video play() threw: ' + (err && err.message ? err.message : String(err)));
+            } finally {
+                video.pause();
+                video.currentTime = 0;
+                video.muted = false;
             }
 
             return issues;
         }"""
     )
-    errors.extend(report)
+    errors.extend(video_issues)
 
 
 def verify_mathjax_rendering(page, errors: list[str]) -> None:
@@ -614,6 +695,7 @@ def run() -> int:
             failed_requests: list[tuple[str, str]] = []
             unexpected_console_errors: list[str] = []
             loaded_font_urls: list[str] = []
+            loaded_video_urls: list[str] = []
 
             page.on("pageerror", lambda err: page_errors.append(str(err)))
             page.on(
@@ -626,6 +708,8 @@ def run() -> int:
                     bad_responses.append((resp.status, resp.url))
                 elif "/vendor/mathjax/" in resp.url and resp.url.endswith(".woff"):
                     loaded_font_urls.append(resp.url)
+                elif resp.url.endswith("/assets/manim_animation.mp4") and 200 <= resp.status < 300:
+                    loaded_video_urls.append(resp.url)
 
             page.on("response", on_response)
 
@@ -633,17 +717,11 @@ def run() -> int:
                 if msg.type != "error":
                     return
                 location = msg.location.get("url", "") if isinstance(msg.location, dict) else ""
-                if any(location.endswith(opt) for opt in OPTIONAL_PLACEHOLDER_PATHS):
-                    return
-                if not location and "Failed to load resource" in msg.text and any(
-                    not (PUBLIC_DIR / opt.lstrip("/")).exists() for opt in OPTIONAL_PLACEHOLDER_PATHS
-                ):
-                    return
                 unexpected_console_errors.append(f"{msg.text} ({location})" if location else msg.text)
 
             page.on("console", on_console)
 
-            print("  [2/7] Loading page, stylesheets, local fonts & verifying DOM semantics...")
+            print("  [2/7] Loading page, stylesheets, local fonts, video & verifying DOM semantics...")
             response = page.goto(f"{target_url}/", wait_until="networkidle")
             if not response or response.status != 200:
                 errors.append(
@@ -823,17 +901,8 @@ def run() -> int:
                 )
                 errors.extend(brutalist_issues)
 
-                # Video placeholder behavior matches file presence
-                video_exists = (PUBLIC_DIR / "assets" / "manim_animation.mp4").exists()
-                placeholder_visible = page.locator(".video-placeholder").is_visible()
-                if not video_exists and not placeholder_visible:
-                    errors.append(
-                        "Expected .video-placeholder fallback to be visible while ./assets/manim_animation.mp4 is absent"
-                    )
-                if video_exists and placeholder_visible:
-                    errors.append(
-                        "Expected .video-placeholder to hide when ./assets/manim_animation.mp4 is present"
-                    )
+                # Verify bundled Manim video loads, decodes & hides placeholder
+                verify_video_player(page, errors, loaded_video_urls)
 
                 print("  [3/7] Verifying real MathJax LaTeX rendering & font loading...")
                 verify_mathjax_rendering(page, errors)
@@ -1002,15 +1071,10 @@ def run() -> int:
             for err in page_errors:
                 errors.append(f"Uncaught pageerror: {err}")
 
-            require_video = os.environ.get("E2E_REQUIRE_VIDEO") == "1"
             for url, reason in failed_requests:
-                if any(url.endswith(opt) for opt in OPTIONAL_PLACEHOLDER_PATHS) and not require_video:
-                    continue
                 errors.append(f"Failed network request: {url} ({reason})")
 
             for status, url in bad_responses:
-                if any(url.endswith(opt) for opt in OPTIONAL_PLACEHOLDER_PATHS) and not require_video:
-                    continue
                 errors.append(f"HTTP {status} for {url}")
 
             for msg in unexpected_console_errors:
