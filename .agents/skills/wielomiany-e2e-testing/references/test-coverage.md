@@ -4,17 +4,18 @@
 
 1. **Static & Architecture Hygiene**
    - Strictly isolates all served web assets inside `public/` (no `index.html`, `css/`, `js/`, `vendor/`, or `assets/` at repository root).
-   - Lowercase file and folder paths across first-party files (`public/index.html`, `public/css/`, `public/js/`, `tests/`).
+   - Lowercase file and folder paths across first-party files (`public/index.html`, `public/css/`, `public/js/`, `scripts/`, `tests/`, `wrangler.toml`).
    - Valid ES6 module syntax (`node --input-type=module --check`) and verified relative import/export graphs.
    - Resolved `@import` paths in `public/css/main.css` and CSS class usage across `public/css/`.
-   - Local vendor presence (`public/vendor/mathjax/tex-chtml.js` and `.woff` fonts in `public/vendor/mathjax/output/chtml/fonts/woff-v2/`).
+   - Required local asset & vendor presence (`public/assets/manim_animation.mp4`, `public/vendor/mathjax/tex-chtml.js`, and `.woff` fonts in `public/vendor/mathjax/output/chtml/fonts/woff-v2/`).
    - Zero external CDN URLs and zero hardcoded Polish diacritic text outside `public/js/data/strings_pl.js`.
    - Every `STRINGS_PL` key referenced in JS exists in `public/js/data/strings_pl.js`.
 
-2. **Network, Stylesheets, Fonts & DOM Integrity**
-   - `200 OK` on `/`, `./css/main.css` (plus all `@import`ed CSS modules), `./vendor/mathjax/tex-chtml.js`, MathJax `.woff` fonts, and all JS modules.
+2. **Network, Stylesheets, Fonts, Video & DOM Integrity**
+   - `200 OK` on `/`, `./css/main.css` (plus all `@import`ed CSS modules), `./vendor/mathjax/tex-chtml.js`, MathJax `.woff` fonts, and all JS modules, plus HTTP `2xx` (`200`/`206`) on `./assets/manim_animation.mp4` with zero failed requests or console errors.
    - Verified `document.styleSheets` and all CSS `@import` rules loaded non-empty rulesets.
-   - `<html lang="pl">`, single `<h1>`, sequential heading levels, unique `id`s, `<video>` attributes, and contributors footer (`© 2026` + `fabirednik/wielomiany-www` repository link).
+   - `<html lang="pl">`, single `<h1>`, sequential heading levels, unique `id`s, and contributors footer (`© 2026` + `fabirednik/wielomiany-www` repository link).
+   - Bundled `<video>` verification: required attributes (`controls`, `width`, `height`, `preload`, `playsinline`), `<source src="./assets/manim_animation.mp4" type="video/mp4">`, loaded 16:9 metadata (`readyState >= 1`, `videoWidth`/`videoHeight`, finite positive `duration`), clean muted playback advancing `currentTime` with `error === null`, positive `.video-frame` bounds, and hidden `.video-placeholder`.
 
 3. **Real MathJax Rendering Audit**
    - All 17 math containers across Hero, Theory Cards, and Pascal Generator (`(a + b)^n` and `(a - b)^n`) render non-zero `<mjx-container>` nodes.
